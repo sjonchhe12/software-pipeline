@@ -1,0 +1,224 @@
+{
+  "AWSTemplateFormatVersion": "2010-09-09",
+  "Parameters": {
+    "GitHubUsername": {
+      "Description": "GitHub username",
+      "Type": "String",
+      "Default": "sjonchhe12"
+    },
+    "GitHubRepositoryName": {
+      "Description": "GitHub repository name",
+      "Type": "String",
+      "Default": "software-pipeline"
+    },
+    "GitHubBranchName": {
+      "Description": "GitHub branch name",
+      "Type": "String",
+      "Default": "main"
+    },
+    "GitHubAccessToken": {
+      "Description": "GitHub Personal Access Token (classic)",
+      "Type": "String",
+      "NoEcho": true
+    }
+  },
+  "Resources": {
+    "ArtifactBucket": {
+      "Type": "AWS::S3::Bucket",
+      "Properties": {
+        "BucketEncryption": {
+          "ServerSideEncryptionConfiguration": [
+            {
+              "ServerSideEncryptionByDefault": {
+                "SSEAlgorithm": "AES256"
+              }
+            }
+          ]
+        }
+      }
+    },
+    "AppBuildRole": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "AssumeRolePolicyDocument": {
+          "Version": "2012-10-17",
+          "Statement": [
+            {
+              "Effect": "Allow",
+              "Principal": { "Service": ["codebuild.amazonaws.com"] },
+              "Action": ["sts:AssumeRole"]
+            }
+          ]
+        },
+        "Path": "/",
+        "Policies": [
+          {
+            "PolicyName": "CodeBuildAccess",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Sid": "ArtifactBucketAccess",
+                  "Effect": "Allow",
+                  "Action": [
+                    "s3:GetObject",
+                    "s3:PutObject",
+                    "s3:GetBucketLocation",
+                    "s3:GetBucketAcl"
+                  ],
+                  "Resource": [
+                    { "Fn::GetAtt": ["ArtifactBucket", "Arn"] },
+                    { "Fn::Join": ["", [{ "Fn::GetAtt": ["ArtifactBucket", "Arn"] }, "/*"]] }
+                  ]
+                },
+                {
+                  "Sid": "CloudWatchLogsAccess",
+                  "Effect": "Allow",
+                  "Action": [
+                    "logs:CreateLogGroup",
+                    "logs:CreateLogStream",
+                    "logs:PutLogEvents"
+                  ],
+                  "Resource": ["arn:aws:logs:*:*:*"]
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "AppBuildProject": {
+      "Type": "AWS::CodeBuild::Project",
+      "Properties": {
+        "Name": "AppBuildProject",
+        "Artifacts": {
+          "Type": "S3",
+          "Location": { "Ref": "ArtifactBucket" },
+          "Packaging": "ZIP",
+          "Name": "artifact.zip",
+          "OverrideArtifactName": true
+        },
+        "Environment": {
+          "ComputeType": "BUILD_GENERAL1_SMALL",
+          "Image": "aws/codebuild/standard:5.0",
+          "Type": "LINUX_CONTAINER"
+        },
+        "ServiceRole": { "Fn::GetAtt": ["AppBuildRole", "Arn"] },
+        "Source": {
+          "Type": "GITHUB",
+          "Location": {
+            "Fn::Join": [
+              "",
+              [
+                "https://github.com/",
+                { "Ref": "GitHubUsername" },
+                "/",
+                { "Ref": "GitHubRepositoryName" },
+                ".git"
+              ]
+            ]
+          },
+          "ReportBuildStatus": true,
+          "Auth": {
+            "Type": "OAUTH",
+            "Resource": { "Ref": "GitHubAccessToken" }
+          }
+        }
+      }
+    },
+    "CodePipelineServiceRole": {
+      "Type": "AWS::IAM::Role",
+      "Properties": {
+        "AssumeRolePolicyDocument": {
+          "Statement": [
+            {
+              "Action": ["sts:AssumeRole"],
+              "Effect": "Allow",
+              "Principal": { "Service": ["codepipeline.amazonaws.com"] }
+            }
+          ]
+        },
+        "Path": "/service-role/",
+        "Policies": [
+          {
+            "PolicyName": "CodePipelineAccess",
+            "PolicyDocument": {
+              "Version": "2012-10-17",
+              "Statement": [
+                {
+                  "Effect": "Allow",
+                  "Action": [
+                    "s3:GetObject",
+                    "s3:GetBucketAcl",
+                    "s3:GetBucketLocation",
+                    "s3:PutObject"
+                  ],
+                  "Resource": [
+                    { "Fn::GetAtt": ["ArtifactBucket", "Arn"] },
+                    { "Fn::Join": ["", [{ "Fn::GetAtt": ["ArtifactBucket", "Arn"] }, "/*"]] }
+                  ]
+                },
+                {
+                  "Effect": "Allow",
+                  "Action": ["codebuild:BatchGetBuilds", "codebuild:StartBuild"],
+                  "Resource": [{ "Fn::GetAtt": ["AppBuildProject", "Arn"] }]
+                }
+              ]
+            }
+          }
+        ]
+      }
+    },
+    "AppCodePipeline": {
+      "Type": "AWS::CodePipeline::Pipeline",
+      "Properties": {
+        "RoleArn": { "Fn::GetAtt": ["CodePipelineServiceRole", "Arn"] },
+        "ArtifactStore": {
+          "Type": "S3",
+          "Location": { "Ref": "ArtifactBucket" }
+        },
+        "Stages": [
+          {
+            "Name": "Source",
+            "Actions": [
+              {
+                "Name": "SourceCode",
+                "ActionTypeId": {
+                  "Category": "Source",
+                  "Owner": "ThirdParty",
+                  "Provider": "GitHub",
+                  "Version": "1"
+                },
+                "Configuration": {
+                  "Owner": { "Ref": "GitHubUsername" },
+                  "Repo": { "Ref": "GitHubRepositoryName" },
+                  "Branch": { "Ref": "GitHubBranchName" },
+                  "OAuthToken": { "Ref": "GitHubAccessToken" },
+                  "PollForSourceChanges": "false"
+                },
+                "OutputArtifacts": [{ "Name": "SourceOutput" }]
+              }
+            ]
+          },
+          {
+            "Name": "Build",
+            "Actions": [
+              {
+                "Name": "BuildProject",
+                "ActionTypeId": {
+                  "Category": "Build",
+                  "Owner": "AWS",
+                  "Provider": "CodeBuild",
+                  "Version": "1"
+                },
+                "InputArtifacts": [{ "Name": "SourceOutput" }],
+                "OutputArtifacts": [{ "Name": "BuildOutput" }],
+                "Configuration": { "ProjectName": { "Ref": "AppBuildProject" } }
+              }
+            ]
+          }
+        ]
+      }
+    }
+  }
+}
